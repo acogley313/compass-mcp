@@ -46,6 +46,8 @@ All notable changes to Compass MCP are documented in this file.
   error and keeps the rows it has.
 - **Excel exports altering text** — text starting with `=` was written as a live formula and
   URLs as hyperlinks. Both are now written as plain text.
+- **Export names containing a dot were cut short** — "sales 12.28" and "sales 12.29" were both
+  saved as `sales 12.xlsx`, the second replacing the first. The full name is now kept.
 - **`build-release.bat` could package credentials** — it zipped the whole folder, ignoring its
   own exclusion list. It now uses `git archive`, like `build-release.sh`, so only committed
   files are included. Requires git on the PATH. The written Windows instructions no longer

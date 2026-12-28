@@ -34,10 +34,13 @@ class SplitXlsxWriter:
 
     def __init__(self, base_path: Path, columns: list[str], rows_per_file: int):
         """
-        base_path: full path *without* extension, e.g. .../Downloads/my_query
+        base_path: full path without extension, e.g. .../Downloads/my_query
+            (a trailing ".xlsx" is dropped; any other dot is part of the name)
         columns: header row, fixed for the life of this writer
         rows_per_file: max data rows per file part (auto-clamped under Excel's cap)
         """
+        if base_path.suffix.lower() == ".xlsx":
+            base_path = base_path.with_suffix("")
         self.base_path = base_path
         self.columns = columns
         self.rows_per_file = min(rows_per_file, EXCEL_MAX_ROWS - 1)
@@ -99,7 +102,7 @@ class SplitXlsxWriter:
         single = len(self.files_written) == 1
         for i, path in enumerate(self.files_written):
             if single:
-                final = self.base_path.with_suffix(".xlsx")
+                final = self.base_path.parent / f"{self.base_path.name}.xlsx"
             else:
                 final = self.base_path.parent / f"{self.base_path.name}_part{i + 1}.xlsx"
             try:

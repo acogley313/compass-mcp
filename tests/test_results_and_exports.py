@@ -144,6 +144,19 @@ def test_successful_split_export_names(monkeypatch, downloads, kind):
     assert [data_rows(f) for f in res["files"]] == [1000, 500]
 
 
+@pytest.mark.parametrize("name,rows,expected", [
+    ("sales 12.28", 1, ["sales 12.28.xlsx"]),
+    ("sales 12.28", 1500, ["sales 12.28_part1.xlsx", "sales 12.28_part2.xlsx"]),
+    ("report.xlsx", 1, ["report.xlsx"]),
+    ("report.XLSX", 1500, ["report_part1.xlsx", "report_part2.xlsx"]),
+])
+def test_dots_in_the_file_name(tmp_path, name, rows, expected):
+    w = SplitXlsxWriter(tmp_path / name, ["n"], 1000)
+    w.write_rows([[i] for i in range(rows)])
+    assert [p.name for p in w.close()] == expected
+    assert sorted(p.name for p in tmp_path.iterdir()) == expected
+
+
 def test_empty_page_before_the_end_is_a_failure(monkeypatch, downloads):
     res = run_export(monkeypatch, "compass", FakeClient(50_000, empty_at=25_000), 100_000)
     assert res["partial"] is True and res["row_count"] == 25_000
