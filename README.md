@@ -73,7 +73,7 @@ This server exposes tools for **two environments**: Production and Training (TRN
 
 ### Production Environment
 - **`query_compass(sql, max_rows=1000)`** — run a SQL query against production, return `columns`
-  and `rows` (plus `row_count`, `truncated`, `query_id`). Failed queries return
+  and `rows` (plus `row_count`, `total_row_count`, `truncated`, `query_id`). Failed queries return
   a clear `error` + `message`.
 - **`fetch_csd(table, where="", max_rows=1000)`** — read a table straight from
   the live CSD/SX.e database instead of the Compass datalake replica. No SQL
@@ -445,7 +445,7 @@ that.
 | `No .ionapi file found` | Ensure `credentials.ionapi` sits next to `server.py`, or set `IONAPI_FILE`. |
 | Query `timeout` | Increase `COMPASS_POLL_TIMEOUT`. |
 | Verify from terminal | `./.venv/bin/python server.py --selftest` (production) or `./.venv/bin/python server.py --selftest --trn` (training) |
-| `export_compass_to_excel` fails partway through a huge query | Compass jobs can expire if left idle too long between pages; re-run the export. If it keeps happening on the same query, try a smaller `rows_per_file` so pages write to disk faster. |
+| `export_compass_to_excel` fails partway through a huge query | Compass jobs can expire if left idle too long between pages; re-run the export. Rows already written are kept in `_part1.xlsx`, `_part2.xlsx`, ... files, which are incomplete. If it keeps happening on the same query, try a smaller `rows_per_file` so pages write to disk faster. |
 | `fetch_csd` returns `config_missing` | Add `CSD_OPERATOR_INIT` to the `env` block in `claude_desktop_config.json` (see **One-time setup** above) and restart Claude Desktop. |
 | `fetch_csd` returns `Operator is Invalid. Not On File` | `CSD_OPERATOR_INIT` isn't a valid CSD operator/login code. Double-check it (it's case-insensitive, but must exist in CSD). |
 | `fetch_csd` returns a where-clause error | CSD's WHERE dialect isn't SQL — no `SELECT`, and string literals need **double** quotes (`"TN01"`, not `'TN01'`). |

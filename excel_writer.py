@@ -13,6 +13,14 @@ from typing import Any
 
 import xlsxwriter
 
+# Write strings as plain text. By default xlsxwriter turns "=..." into a live
+# formula and URLs into hyperlinks (dropping URLs that are too long).
+WORKBOOK_OPTIONS = {
+    "constant_memory": True,
+    "strings_to_formulas": False,
+    "strings_to_urls": False,
+}
+
 # Excel's hard per-sheet row cap (including the header row).
 EXCEL_MAX_ROWS = 1_048_576
 
@@ -43,7 +51,7 @@ class SplitXlsxWriter:
         self._part += 1
         path = self.base_path.parent / f"{self.base_path.name}_part{self._part}.xlsx"
         self.files_written.append(path)
-        self._workbook = xlsxwriter.Workbook(str(path), {"constant_memory": True})
+        self._workbook = xlsxwriter.Workbook(str(path), WORKBOOK_OPTIONS)
         self._sheet = self._workbook.add_worksheet("data")
         for col_idx, name in enumerate(self.columns):
             self._sheet.write(0, col_idx, str(name))
@@ -61,8 +69,16 @@ class SplitXlsxWriter:
             self._row_in_file += 1
             self.total_rows_written += 1
 
-    def close(self) -> list[Path]:
+    def close(self, complete: bool = True) -> list[Path]:
+        """Finish the current file and return every file written.
+
+        Pass complete=False when the export failed partway: the files keep
+        their "_partN" names, so an incomplete export never replaces an earlier
+        good file of the same name.
+        """
         self._close_current()
+        if not complete:
+            return self.files_written
         # If everything fit in one file, drop the "_part1" suffix for a clean name.
         if len(self.files_written) == 1:
             clean = self.base_path.with_suffix(".xlsx")

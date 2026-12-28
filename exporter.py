@@ -20,6 +20,24 @@ PREVIEW_ROWS = 50
 CSD_EXPORT_BATCH_SIZE = 2000
 
 
+class PartialExportError(RuntimeError):
+    """An export failed after some rows were written; the files are kept."""
+
+    def __init__(self, cause: Exception, files: list[Path], row_count: int):
+        super().__init__(
+            f"{cause} (export is incomplete: the first {row_count} rows were kept in "
+            f"{', '.join(str(f) for f in files)})"
+        )
+        self.files = [str(f) for f in files]
+        self.row_count = row_count
+
+
+def _keep_partial(writer: SplitXlsxWriter, cause: Exception) -> PartialExportError:
+    """Close *writer* so its files are readable, and describe what was kept."""
+    files = writer.close(complete=False)
+    return PartialExportError(cause, files, writer.total_rows_written)
+
+
 class CompassExporter:
     """One instance per app session. Holds a lazily-created CompassClient and
     tracks the currently running export so it can be cancelled."""
@@ -145,6 +163,10 @@ class CompassExporter:
                 "files": [str(f) for f in files],
                 "elapsed_sec": round(time.time() - t0, 1),
             }
+        except Exception as e:
+            if writer is None:
+                raise
+            raise _keep_partial(writer, e) from e
 
         if writer is not None:
             files = writer.close()
@@ -188,7 +210,7 @@ def export_csd_to_excel(
 
     Rows are written as each page arrives, so nothing close to the whole table
     is ever held in memory. If a page fails midway the files written so far are
-    closed and kept on disk, and the exception propagates.
+    closed and kept on disk, and PartialExportError says which they are.
     """
     t0 = time.time()
     writer: SplitXlsxWriter | None = None
@@ -205,8 +227,11 @@ def export_csd_to_excel(
                 columns = list(batch[0].keys())
                 writer = SplitXlsxWriter(output_dir / base_filename, columns, rows_per_file)
             writer.write_rows([[row.get(c) for c in columns] for row in batch])
-    finally:
-        files = writer.close() if writer is not None else []
+    except Exception as e:
+        if writer is None:
+            raise
+        raise _keep_partial(writer, e) from e
+    files = writer.close() if writer is not None else []
     return {
         "row_count": writer.total_rows_written if writer is not None else 0,
         "column_count": len(columns),

@@ -34,6 +34,17 @@ All notable changes to Compass MCP are documented in this file.
   100,000 rows per file since the files are wide.
 
 ### Fixed
+- **Cut-off query results reported as complete** — `query_compass` / `query_compass_trn` always
+  returned `truncated: false`, even when the query had more rows than `max_rows`. They now
+  compare against the total Compass reports, and return it as `total_row_count`.
+- **Failed exports** — a Compass export that failed partway left no file at all. Both Excel
+  exports now keep the rows already written, under `_partN` names so they can't replace an
+  earlier good export, and the error lists those files with `partial: true`.
+- **Excel exports altering text** — text starting with `=` was written as a live formula and
+  URLs as hyperlinks. Both are now written as plain text.
+- **`build-release.bat` could package credentials** — it zipped the whole folder, ignoring its
+  own exclusion list. It now uses `git archive`, like `build-release.sh`, so only committed
+  files are included. Requires git on the PATH.
 - **Windows: `compass` not showing up in Microsoft Store / MSIX Claude Desktop after install** —
   current Store builds moved their config to `%LOCALAPPDATA%\Claude-Data\claude_<id>\` and
   ignore the older `Packages\Claude_*\LocalCache` copy, so the installer was writing to a
