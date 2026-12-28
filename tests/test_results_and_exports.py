@@ -11,6 +11,7 @@ from pathlib import Path
 from xml.etree import ElementTree
 
 import pytest
+import xlsxwriter
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -25,7 +26,8 @@ NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 class FakeClient(CompassClient):
     """Serves *total* rows, failing once *fail_at* rows have been read."""
 
-    def __init__(self, total, row_count="same", fail_at=None):
+    def __init__(self, total, row_count="same", fail_at=None, empty_at=None):
+        self.empty_at = empty_at
         self.total = total
         self.reported = total if row_count == "same" else row_count
         self.fail_at = fail_at
@@ -39,6 +41,8 @@ class FakeClient(CompassClient):
     def result_page(self, query_id, offset, limit):
         if self.fail_at is not None and offset >= self.fail_at:
             raise RuntimeError("job expired")
+        if self.empty_at is not None and offset >= self.empty_at:
+            return []
         return [{"n": i} for i in range(offset, min(self.total, offset + limit))]
 
     def csd_fetch_where_page(self, table, where, restart, batch_size, operator, company):
@@ -104,15 +108,16 @@ def run_export(monkeypatch, kind, client, rows_per_file):
 # One page is 25,000 rows for Compass and 2,000 for CSD.
 @pytest.mark.parametrize("kind,page", [("compass", 25_000), ("csd", 2_000)])
 def test_failed_export_keeps_readable_partial_files(monkeypatch, downloads, kind, page):
-    earlier = downloads / "out.xlsx"
-    earlier.write_text("earlier good export")
+    earlier = [downloads / n for n in ("out.xlsx", "out_part1.xlsx", "out_part2.xlsx")]
+    for f in earlier:
+        f.write_text("earlier good export")
     res = run_export(monkeypatch, kind, FakeClient(page * 2, fail_at=page), page - 1)
     assert res["error"] == "export_failed" and res["partial"] is True
     assert "job expired" in res["message"]
     assert res["row_count"] == page
-    assert [Path(f).name for f in res["files"]] == ["out_part1.xlsx", "out_part2.xlsx"]
+    assert [Path(f).name for f in res["files"]] == ["out_incomplete_part1.xlsx", "out_incomplete_part2.xlsx"]
     assert [data_rows(f) for f in res["files"]] == [page - 1, 1]
-    assert earlier.read_text() == "earlier good export"
+    assert all(f.read_text() == "earlier good export" for f in earlier)
 
 
 @pytest.mark.parametrize("kind", ["compass", "csd"])
@@ -128,6 +133,57 @@ def test_successful_export_gets_the_clean_name(monkeypatch, downloads, kind):
     assert "error" not in res
     assert [p.name for p in downloads.iterdir()] == ["out.xlsx"]
     assert data_rows(downloads / "out.xlsx") == 10
+
+
+@pytest.mark.parametrize("kind", ["compass", "csd"])
+def test_successful_split_export_names(monkeypatch, downloads, kind):
+    (downloads / "out_part1.xlsx").write_text("older export")
+    res = run_export(monkeypatch, kind, FakeClient(1500), 1000)
+    assert [Path(f).name for f in res["files"]] == ["out_part1.xlsx", "out_part2.xlsx"]
+    assert sorted(p.name for p in downloads.iterdir()) == ["out_part1.xlsx", "out_part2.xlsx"]
+    assert [data_rows(f) for f in res["files"]] == [1000, 500]
+
+
+def test_empty_page_before_the_end_is_a_failure(monkeypatch, downloads):
+    res = run_export(monkeypatch, "compass", FakeClient(50_000, empty_at=25_000), 100_000)
+    assert res["partial"] is True and res["row_count"] == 25_000
+    assert "offset 25000" in res["message"]
+
+
+def fail_save_of(monkeypatch, part):
+    """Make saving file number *part* fail, as a full disk would."""
+    real = xlsxwriter.Workbook.close
+
+    def close(self):
+        if self.filename.endswith(f"_part{part}.xlsx"):
+            raise OSError("disk full")
+        real(self)
+    monkeypatch.setattr(xlsxwriter.Workbook, "close", close)
+
+
+@pytest.mark.parametrize("kind", ["compass", "csd"])
+@pytest.mark.parametrize("total", [2000, 2500])  # part 2 is the last file / a middle one
+def test_failed_save_lists_only_saved_files(monkeypatch, downloads, kind, total):
+    fail_save_of(monkeypatch, 2)
+    res = run_export(monkeypatch, kind, FakeClient(total), 1000)
+    assert "disk full" in res["message"]
+    assert [Path(f).name for f in res["files"]] == ["out_incomplete_part1.xlsx"]
+    assert res["row_count"] == 1000
+
+
+def test_failed_save_does_not_hide_the_original_error(monkeypatch, downloads):
+    fail_save_of(monkeypatch, 2)
+    res = run_export(monkeypatch, "compass", FakeClient(50_000, fail_at=25_000), 24_000)
+    assert "job expired" in res["message"]
+    assert res["row_count"] == 24_000 and len(res["files"]) == 1
+
+
+def test_failed_rename_says_the_rows_are_all_there(monkeypatch, downloads):
+    (downloads / "out.xlsx").mkdir()  # can't be replaced, like a file open in Excel
+    res = run_export(monkeypatch, "compass", FakeClient(10), 1000)
+    assert "every row was written" in res["message"]
+    assert [Path(f).name for f in res["files"]] == ["out_incomplete_part1.xlsx"]
+    assert res["row_count"] == 10
 
 
 # --- Excel text -----------------------------------------------------------------

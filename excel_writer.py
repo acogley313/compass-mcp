@@ -26,6 +26,12 @@ EXCEL_MAX_ROWS = 1_048_576
 
 
 class SplitXlsxWriter:
+    """Writes "<name>_incomplete_partN.xlsx" files, renamed by close().
+
+    Until the whole export has succeeded nothing uses the final names, so a
+    failed run can never replace any part of an earlier good export.
+    """
+
     def __init__(self, base_path: Path, columns: list[str], rows_per_file: int):
         """
         base_path: full path *without* extension, e.g. .../Downloads/my_query
@@ -37,28 +43,43 @@ class SplitXlsxWriter:
         self.rows_per_file = min(rows_per_file, EXCEL_MAX_ROWS - 1)
 
         self._part = 0
+        self._path: Path | None = None
         self._workbook = None
         self._sheet = None
         self._row_in_file = 0
         self.total_rows_written = 0
+        # Files saved to disk so far, and the data rows they hold. The file
+        # currently being written isn't counted until it has been saved.
         self.files_written: list[Path] = []
+        self.rows_saved = 0
 
         self._open_new_file()
 
     def _open_new_file(self):
         if self._workbook is not None:
-            self._close_current()
+            self._save_current()
         self._part += 1
-        path = self.base_path.parent / f"{self.base_path.name}_part{self._part}.xlsx"
-        self.files_written.append(path)
-        self._workbook = xlsxwriter.Workbook(str(path), WORKBOOK_OPTIONS)
+        self._path = self.base_path.parent / f"{self.base_path.name}_incomplete_part{self._part}.xlsx"
+        self._workbook = xlsxwriter.Workbook(str(self._path), WORKBOOK_OPTIONS)
         self._sheet = self._workbook.add_worksheet("data")
         for col_idx, name in enumerate(self.columns):
             self._sheet.write(0, col_idx, str(name))
         self._row_in_file = 1  # next write goes to row index 1 (row 0 is header)
 
-    def _close_current(self):
-        self._workbook.close()
+    def _save_current(self):
+        # Forget the workbook first: if saving fails it must not be retried or
+        # counted as saved.
+        workbook, self._workbook = self._workbook, None
+        try:
+            workbook.close()
+        except Exception:
+            try:
+                self._path.unlink(missing_ok=True)  # an unreadable stub, if anything
+            except OSError:
+                pass
+            raise
+        self.files_written.append(self._path)
+        self.rows_saved += self._row_in_file - 1
 
     def write_rows(self, rows: list[list[Any]]):
         for row in rows:
@@ -69,25 +90,38 @@ class SplitXlsxWriter:
             self._row_in_file += 1
             self.total_rows_written += 1
 
-    def close(self, complete: bool = True) -> list[Path]:
-        """Finish the current file and return every file written.
+    def close(self) -> list[Path]:
+        """Save the last file, give every file its final name and return them.
 
-        Pass complete=False when the export failed partway: the files keep
-        their "_partN" names, so an incomplete export never replaces an earlier
-        good file of the same name.
+        One file becomes "<name>.xlsx"; several become "<name>_partN.xlsx".
         """
-        self._close_current()
-        if not complete:
-            return self.files_written
-        # If everything fit in one file, drop the "_part1" suffix for a clean name.
-        if len(self.files_written) == 1:
-            clean = self.base_path.with_suffix(".xlsx")
-            only = self.files_written[0]
-            if only != clean:
-                if clean.exists():
-                    clean.unlink()
-                only.rename(clean)
-                self.files_written[0] = clean
+        self._save_current()
+        single = len(self.files_written) == 1
+        for i, path in enumerate(self.files_written):
+            if single:
+                final = self.base_path.with_suffix(".xlsx")
+            else:
+                final = self.base_path.parent / f"{self.base_path.name}_part{i + 1}.xlsx"
+            try:
+                path.replace(final)
+            except OSError as e:
+                raise RuntimeError(
+                    f"every row was written, but {path.name} could not be renamed to "
+                    f"{final.name} (is that file open in Excel?): {e}"
+                ) from e
+            self.files_written[i] = final
+        return self.files_written
+
+    def abort(self) -> list[Path]:
+        """Stop after a failure: save what we can and return the files kept.
+
+        Never raises, so it can't hide the error that caused it.
+        """
+        if self._workbook is not None:
+            try:
+                self._save_current()
+            except Exception:
+                pass
         return self.files_written
 
 

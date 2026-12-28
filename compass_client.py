@@ -564,7 +564,11 @@ class CompassClient:
                 size = max(MIN_PAGE_SIZE, size // 2)
                 continue
             if not rows:
-                break
+                # Stopping quietly here would pass off a short result as complete.
+                raise RuntimeError(
+                    f"Compass returned no rows at offset {offset}, but the query has "
+                    f"{total_rows}. The job may have expired; run the export again."
+                )
             yield offset, rows
             offset += len(rows)
 

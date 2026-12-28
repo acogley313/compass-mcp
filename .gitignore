@@ -1,5 +1,6 @@
 # NEVER commit credentials
-*.ionapi
+# (also catches credentials.ionapi.json / .txt, a common Windows mix-up)
+*.ionapi*
 .env
 
 # Python
