@@ -41,7 +41,7 @@ from typing import Any
 from mcp.server.fastmcp import FastMCP
 
 from compass_client import CompassClient, get_client, get_client_for_env
-from exporter import CompassExporter
+from exporter import CompassExporter, PartialExportError
 from exporter import export_csd_to_excel as _write_csd_excel
 
 # Default row cap so responses stay manageable. Override with COMPASS_MAX_ROWS.
@@ -86,14 +86,30 @@ def normalize_result(res: dict[str, Any], max_rows: int) -> dict[str, Any]:
     if not columns and res.get("status_columns"):
         columns = res["status_columns"]
 
-    truncated = len(rows) > max_rows
+    fetched = len(rows)
     rows = rows[:max_rows]
+    # Only one page of max_rows is ever fetched, so its length alone can't show
+    # that more rows exist: compare with the total Compass reports for the job.
+    total = _as_int(res.get("row_count"))
+    if total is not None:
+        truncated = total > len(rows)
+    else:
+        # No total to compare with: a full page may well not be everything.
+        truncated = fetched >= max_rows
     return {
         "columns": columns,
         "rows": rows,
         "row_count": len(rows),
+        "total_row_count": total,
         "truncated": truncated,
     }
+
+
+def _as_int(value: Any) -> int | None:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def _records_to_rows(records: list[Any]) -> tuple[list[Any], list[str]]:
@@ -196,6 +212,14 @@ def _fetch_csd(trn: bool, table: str, where: str, max_rows: int) -> dict[str, An
         return {"error": "fetch_failed", "message": str(e)}
 
 
+def _export_error(e: Exception) -> dict[str, Any]:
+    """Tool response for a failed export, listing any partial files kept."""
+    out: dict[str, Any] = {"error": "export_failed", "message": str(e)}
+    if isinstance(e, PartialExportError):
+        out.update(partial=True, files=e.files, row_count=e.row_count)
+    return out
+
+
 def _export_csd(
     trn: bool, table: str, where: str, filename: str, rows_per_file: int
 ) -> dict[str, Any]:
@@ -217,7 +241,7 @@ def _export_csd(
             rows_per_file=max(1000, int(rows_per_file or 100_000)),
         )
     except Exception as e:
-        return {"error": "export_failed", "message": str(e)}
+        return _export_error(e)
 
 
 def _get_exporter_prod() -> CompassExporter:
@@ -262,8 +286,9 @@ def query_compass(sql: str, max_rows: int = DEFAULT_MAX_ROWS) -> dict[str, Any]:
 
     Returns:
         A dict with `columns` (list of column names) and `rows` (list of row
-        value lists), plus `row_count` and `truncated`. On failure, returns a
-        dict with an `error` message.
+        value lists), plus `row_count` (rows returned here), `total_row_count`
+        (rows the query produced, or null if Compass didn't say) and
+        `truncated`. On failure, returns a dict with an `error` message.
     """
     try:
         client = _get_client_prod()
@@ -349,7 +374,9 @@ def export_csd_to_excel(
     Returns:
         A dict with `files` (absolute paths written to Downloads),
         `row_count`, `column_count` and `elapsed_sec`. On failure, returns a
-        dict with an `error` message; anything already written is kept.
+        dict with an `error` message. If some rows were already written they
+        are kept, and the dict also has `partial: true`, `files` and
+        `row_count`: tell the user those files are incomplete.
     """
     return _export_csd(False, table, where, filename, rows_per_file)
 
@@ -384,7 +411,9 @@ def export_compass_to_excel(
     Returns:
         A dict with `files` (absolute paths written to Downloads),
         `row_count`, and `elapsed_sec`. On failure, returns a dict with an
-        `error` message; anything already written to disk is kept.
+        `error` message. If some rows were already written they are kept, and
+        the dict also has `partial: true`, `files` and `row_count`: tell the
+        user those files are incomplete.
     """
     try:
         exporter = _get_exporter_prod()
@@ -398,7 +427,7 @@ def export_compass_to_excel(
     except TimeoutError as e:
         return {"error": "timeout", "message": str(e)}
     except Exception as e:
-        return {"error": "export_failed", "message": str(e)}
+        return _export_error(e)
 
 
 @mcp.tool()
@@ -436,8 +465,9 @@ def query_compass_trn(sql: str, max_rows: int = DEFAULT_MAX_ROWS) -> dict[str, A
 
     Returns:
         A dict with `columns` (list of column names) and `rows` (list of row
-        value lists), plus `row_count` and `truncated`. On failure, returns a
-        dict with an `error` message.
+        value lists), plus `row_count` (rows returned here), `total_row_count`
+        (rows the query produced, or null if Compass didn't say) and
+        `truncated`. On failure, returns a dict with an `error` message.
     """
     try:
         client = _get_client_trn()
@@ -481,7 +511,9 @@ def export_compass_to_excel_trn(
     Returns:
         A dict with `files` (absolute paths written to Downloads),
         `row_count`, and `elapsed_sec`. On failure, returns a dict with an
-        `error` message; anything already written to disk is kept.
+        `error` message. If some rows were already written they are kept, and
+        the dict also has `partial: true`, `files` and `row_count`: tell the
+        user those files are incomplete.
     """
     try:
         exporter = _get_exporter_trn()
@@ -495,7 +527,7 @@ def export_compass_to_excel_trn(
     except TimeoutError as e:
         return {"error": "timeout", "message": str(e)}
     except Exception as e:
-        return {"error": "export_failed", "message": str(e)}
+        return _export_error(e)
 
 
 @mcp.tool()
@@ -576,7 +608,9 @@ def export_csd_to_excel_trn(
     Returns:
         A dict with `files` (absolute paths written to Downloads),
         `row_count`, `column_count` and `elapsed_sec`. On failure, returns a
-        dict with an `error` message; anything already written is kept.
+        dict with an `error` message. If some rows were already written they
+        are kept, and the dict also has `partial: true`, `files` and
+        `row_count`: tell the user those files are incomplete.
     """
     return _export_csd(True, table, where, filename, rows_per_file)
 

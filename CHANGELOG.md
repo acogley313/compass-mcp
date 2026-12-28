@@ -34,6 +34,25 @@ All notable changes to Compass MCP are documented in this file.
   100,000 rows per file since the files are wide.
 
 ### Fixed
+- **Cut-off query results reported as complete** — `query_compass` / `query_compass_trn` always
+  returned `truncated: false`, even when the query had more rows than `max_rows`. They now
+  compare against the total Compass reports, and return it as `total_row_count`.
+- **Failed exports** — a Compass export that failed partway left no file at all. Both Excel
+  exports now keep the rows already saved, in `<filename>_incomplete_partN.xlsx` files so they
+  can't replace any part of an earlier good export, and the error lists those files with
+  `partial: true`.
+- **Short exports reported as complete** — if Compass returned an empty page before the last
+  row, `export_compass_to_excel` stopped there and reported success. It now fails with a clear
+  error and keeps the rows it has.
+- **Excel exports altering text** — text starting with `=` was written as a live formula and
+  URLs as hyperlinks. Both are now written as plain text.
+- **Export names containing a dot were cut short** — "sales 12.28" and "sales 12.29" were both
+  saved as `sales 12.xlsx`, the second replacing the first. The full name is now kept.
+- **`build-release.bat` could package credentials** — it zipped the whole folder, ignoring its
+  own exclusion list. It now uses `git archive`, like `build-release.sh`, so only committed
+  files are included. Requires git on the PATH. The written Windows instructions no longer
+  suggest a `Compress-Archive -Exclude` option that doesn't exist, and `*.ionapi*` and `.env`
+  files are now left out of `git archive` even if one is committed by mistake.
 - **Windows: `compass` not showing up in Microsoft Store / MSIX Claude Desktop after install** —
   current Store builds moved their config to `%LOCALAPPDATA%\Claude-Data\claude_<id>\` and
   ignore the older `Packages\Claude_*\LocalCache` copy, so the installer was writing to a

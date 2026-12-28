@@ -20,6 +20,26 @@ PREVIEW_ROWS = 50
 CSD_EXPORT_BATCH_SIZE = 2000
 
 
+class PartialExportError(RuntimeError):
+    """An export failed after some rows were saved; the files are kept."""
+
+    def __init__(self, cause: Exception, files: list[Path], row_count: int):
+        super().__init__(
+            f"{cause} (the export did not finish; {row_count} rows were kept in "
+            f"{', '.join(str(f) for f in files)})"
+        )
+        self.files = [str(f) for f in files]
+        self.row_count = row_count
+
+
+def _raise_failed(writer: SplitXlsxWriter | None, cause: Exception):
+    """Re-raise *cause*, listing the files kept if any rows reached disk."""
+    files = writer.abort() if writer is not None else []
+    if not files:
+        raise cause
+    raise PartialExportError(cause, files, writer.rows_saved) from cause
+
+
 class CompassExporter:
     """One instance per app session. Holds a lazily-created CompassClient and
     tracks the currently running export so it can be cancelled."""
@@ -135,19 +155,20 @@ class CompassExporter:
                     elapsed_sec=round(time.time() - t0, 1),
                     files_so_far=len(writer.files_written),
                 )
-        except InterruptedError:
             if writer is not None:
                 files = writer.close()
-            report(phase="cancelled", rows_written=writer.total_rows_written if writer else 0, files=[str(f) for f in files])
+        except InterruptedError:
+            if writer is not None:
+                files = writer.abort()
+            report(phase="cancelled", rows_written=writer.rows_saved if writer else 0, files=[str(f) for f in files])
             return {
                 "cancelled": True,
-                "row_count": writer.total_rows_written if writer else 0,
+                "row_count": writer.rows_saved if writer else 0,
                 "files": [str(f) for f in files],
                 "elapsed_sec": round(time.time() - t0, 1),
             }
-
-        if writer is not None:
-            files = writer.close()
+        except Exception as e:
+            _raise_failed(writer, e)
 
         result = {
             "row_count": writer.total_rows_written if writer else 0,
@@ -188,7 +209,7 @@ def export_csd_to_excel(
 
     Rows are written as each page arrives, so nothing close to the whole table
     is ever held in memory. If a page fails midway the files written so far are
-    closed and kept on disk, and the exception propagates.
+    closed and kept on disk, and PartialExportError says which they are.
     """
     t0 = time.time()
     writer: SplitXlsxWriter | None = None
@@ -205,8 +226,9 @@ def export_csd_to_excel(
                 columns = list(batch[0].keys())
                 writer = SplitXlsxWriter(output_dir / base_filename, columns, rows_per_file)
             writer.write_rows([[row.get(c) for c in columns] for row in batch])
-    finally:
         files = writer.close() if writer is not None else []
+    except Exception as e:
+        _raise_failed(writer, e)
     return {
         "row_count": writer.total_rows_written if writer is not None else 0,
         "column_count": len(columns),
