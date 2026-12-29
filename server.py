@@ -37,7 +37,6 @@ import functools
 import json
 import os
 import sys
-import threading
 from pathlib import Path
 from typing import Any
 
@@ -114,7 +113,9 @@ def _records_to_rows(records: list[Any]) -> tuple[list[Any], list[str]]:
 # --------------------------------------------------------------------------- #
 
 # Exports take turns: two running at once could write to the same file name.
-_export_lock = threading.Lock()
+# The lock is taken before a worker thread is, so exports waiting their turn can
+# be cancelled and don't use up the threads other requests need.
+_export_lock = anyio.Lock()
 
 
 class _ThreadedMCP(FastMCP):
@@ -127,13 +128,11 @@ class _ThreadedMCP(FastMCP):
     def add_tool(self, fn, *args, **kwargs):
         @functools.wraps(fn)
         async def in_thread(**params):
-            return await anyio.to_thread.run_sync(call, params)
-
-        def call(params):
+            call = functools.partial(fn, **params)
             if fn.__name__.startswith("export_"):
-                with _export_lock:
-                    return fn(**params)
-            return fn(**params)
+                async with _export_lock:
+                    return await anyio.to_thread.run_sync(call)
+            return await anyio.to_thread.run_sync(call)
 
         super().add_tool(in_thread, *args, **kwargs)
 
