@@ -11,6 +11,7 @@ import json
 import socket
 import sys
 import threading
+import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -333,3 +334,48 @@ def test_queries_and_exports_share_one_sign_in(tmp_path, monkeypatch):
     args = ("IONAPI_FILE_TRN", "credentials_trn.ionapi", "COMPASS_BASE_URL_TRN")
     a, b = cc.get_client_for_env(*args), cc.get_client_for_env(*args)
     assert a.tokens is b.tokens and isinstance(a.tokens, cc.BrowserTokenManager)
+
+
+# --- waiting for a sign-in --------------------------------------------------
+
+def test_unopened_browser_reports_the_address_at_once(monkeypatch):
+    infor, tm = Infor(), manager()
+    monkeypatch.setattr(web_signin, "open_browser", lambda url: False)
+    with pytest.raises(cc.SignInRequired, match="could not be opened.*http://localhost:"):
+        tm.get_token(infor.client)
+
+
+def test_self_test_shows_the_address_and_keeps_waiting(monkeypatch):
+    infor, tm = Infor(), manager()
+    user(monkeypatch, infor, approve)
+    visit = web_signin.open_browser
+    monkeypatch.setattr(web_signin, "open_browser", lambda url: False)
+    shown = []
+
+    def by_hand(url):  # the user opens the printed address
+        shown.append(url)
+        visit(url)
+    tm.on_sign_in = by_hand
+    assert tm.get_token(infor.client) == "tok-1"
+    assert len(shown) == 1
+
+
+def test_waiting_requests_share_one_sign_in_side_by_side(monkeypatch):
+    infor, tm = Infor(), manager()
+    opened = user(monkeypatch, infor, lambda url, q: None)  # never finishes
+    tm.sign_in_wait = 0.5
+    errors = []
+
+    def ask():
+        try:
+            tm.get_token(infor.client)
+        except cc.SignInRequired as e:
+            errors.append(e)
+    threads = [threading.Thread(target=ask) for _ in range(4)]
+    t0 = time.monotonic()
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(errors) == 4 and len(opened) == 1
+    assert time.monotonic() - t0 < 1.5  # one after another would take 2 s

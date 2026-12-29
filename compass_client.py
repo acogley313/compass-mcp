@@ -18,7 +18,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 
@@ -436,6 +436,9 @@ class BrowserTokenManager(TokenManager):
         super().__init__(cfg)
         self.sign_in_wait = SIGN_IN_WAIT
         self._refresh_token: str | None = None
+        # Called with the sign-in page's address when a sign-in starts, for
+        # callers that can show it to the user while the request waits.
+        self.on_sign_in: Callable[[str], None] | None = None
         self._attempt: BrowserSignIn | None = None
 
     def _client_data(self, **extra: str) -> dict[str, str]:
@@ -447,41 +450,62 @@ class BrowserTokenManager(TokenManager):
         self._refresh_token = resp.json().get("refresh_token") or self._refresh_token
         return token
 
-    def _refresh(self, client: httpx.Client) -> str:
-        if self._refresh_token:
-            resp = self._post(client, self._client_data(
-                grant_type="refresh_token", refresh_token=self._refresh_token))
-            if resp.status_code == 200:
-                return self._store(resp)
-            if "invalid_grant" not in resp.text:
-                raise self._token_error(resp)  # outage or bad client: signing in won't help
-            self._refresh_token = None  # expired or revoked
-        return self._sign_in(client)
+    def get_token(self, client: httpx.Client) -> str:
+        with self._lock:
+            # A finished attempt has already stored its token or reported its
+            # error. Drop it before looking at the token, so one finishing right
+            # now isn't mistaken for a sign-in that is no longer valid.
+            if self._attempt and self._attempt.finished:
+                self._attempt.wait(0)  # let it release its port first
+                self._attempt = None
+            if self._token and time.time() < self._expires_at - 60:
+                return self._token
+            if self._refresh_token:
+                token = self._renew(client)
+                if token:
+                    return token
+            opened = True
+            if self._attempt is None:
+                self._attempt, opened = self._start_sign_in(client)
+            attempt = self._attempt
+        # Wait without the lock, so requests that arrive meanwhile wait for the
+        # same sign-in side by side instead of one after another.
+        return self._wait_for_sign_in(attempt, opened)
 
-    def _sign_in(self, client: httpx.Client) -> str:
-        opened = True
-        # A finished attempt is left over from a call that gave up waiting; its
-        # result was already stored or shown in the browser, so start afresh.
-        if self._attempt and self._attempt.finished:
-            self._attempt.wait(0)  # let it release its port first
-            self._attempt = None
-        if self._attempt is None:
-            def exchange(code: str, verifier: str) -> None:
-                self._store(self._post(client, self._client_data(
-                    grant_type="authorization_code", code=code,
-                    redirect_uri=self.cfg.redirect_uri or "", code_verifier=verifier)))
+    def _renew(self, client: httpx.Client) -> str | None:
+        """Use the refresh token. None if Infor no longer accepts it."""
+        resp = self._post(client, self._client_data(
+            grant_type="refresh_token", refresh_token=self._refresh_token or ""))
+        if resp.status_code == 200:
+            return self._store(resp)
+        if "invalid_grant" not in resp.text:
+            raise self._token_error(resp)  # outage or bad client: signing in won't help
+        self._refresh_token = None  # expired or revoked
+        return None
 
-            attempt = BrowserSignIn(
-                self.cfg.authorize_url or "", self.cfg.client_id,
-                self.cfg.redirect_uri or "", self.cfg.scopes, exchange,
-            )
-            opened = attempt.start(self.cfg.browser)
-            if attempt.browser_problem:
-                print(f"{self.cfg.browser_env}: {attempt.browser_problem}; "
-                      "using the default browser.", file=sys.stderr)
-            self._attempt = attempt
-        attempt = self._attempt
-        if not opened or not attempt.wait(self.sign_in_wait):
+    def _start_sign_in(self, client: httpx.Client) -> tuple[BrowserSignIn, bool]:
+        """Returns the new attempt and whether its page could be opened."""
+        def exchange(code: str, verifier: str) -> None:
+            self._store(self._post(client, self._client_data(
+                grant_type="authorization_code", code=code,
+                redirect_uri=self.cfg.redirect_uri or "", code_verifier=verifier)))
+
+        attempt = BrowserSignIn(
+            self.cfg.authorize_url or "", self.cfg.client_id,
+            self.cfg.redirect_uri or "", self.cfg.scopes, exchange,
+        )
+        opened = attempt.start(self.cfg.browser)
+        if attempt.browser_problem:
+            print(f"{self.cfg.browser_env}: {attempt.browser_problem}; "
+                  "using the default browser.", file=sys.stderr)
+        if self.on_sign_in:
+            self.on_sign_in(attempt.local_url)
+        return attempt, opened
+
+    def _wait_for_sign_in(self, attempt: BrowserSignIn, opened: bool) -> str:
+        # If the page didn't open, don't keep Claude waiting: the user needs the
+        # address first. With on_sign_in they already have it.
+        if not (opened or self.on_sign_in) or not attempt.wait(self.sign_in_wait):
             raise SignInRequired(
                 f"Infor sign-in needed for {self.cfg.tenant}. "
                 + ("A sign-in page is open in the browser" if opened
@@ -491,10 +515,10 @@ class BrowserTokenManager(TokenManager):
                 + (f" (The default browser was used because of {self.cfg.browser_env}: "
                    f"{attempt.browser_problem}.)" if attempt.browser_problem else "")
             )
-        self._attempt = None
-        if attempt.error or not self._token:
+        token = self._token
+        if attempt.error or not token:
             raise RuntimeError(f"Infor sign-in failed: {attempt.error}")
-        return self._token
+        return token
 
 
 _browser_tokens: dict[tuple[str, str, str], BrowserTokenManager] = {}

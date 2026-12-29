@@ -108,10 +108,10 @@ echo.
 REM --- 4. Test the Compass connection -----------------------------------------
 echo [4/5] Testing the Compass connection ...
 echo   If your browser opens, sign in with your Infor credentials to continue.
-"%VENV_PY%" "%DEST%\server.py" %SELFTEST% 2>&1 | findstr /C:"\"response\": \"pong\"" >nul
+"%VENV_PY%" "%DEST%\server.py" %SELFTEST%
 if errorlevel 1 (
   echo   ERROR: Could not reach Compass / authentication failed.
-  echo   Run this for details:
+  echo   See the message above. To try again, run:
   echo     "%VENV_PY%" "%DEST%\server.py" %SELFTEST%
   echo   The credentials may have expired - get a fresh .ionapi from the Infor portal.
   goto fail
