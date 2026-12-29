@@ -435,9 +435,12 @@ still don't publish it.
 
 **Set up the app** (Infor admin, once per environment): in ION API → **Authorized
 Apps**, add an app of type **Web Application**, set its **Redirect URL** to
-`http://localhost:8765/callback`, turn on **Issue Refresh Tokens** so people aren't asked
+`http://localhost:8765/callback` for production or `http://localhost:8766/callback` for
+training, turn on **Issue Refresh Tokens** so people aren't asked
 to sign in again whenever an access token expires, then **Download credentials**. Any free
-port works; the server reads it from the file.
+port works; the server reads it from the file. Give each environment its own port: with the
+same one, a sign-in left unfinished in one environment blocks the other's for up to five
+minutes.
 
 **Save the file** in the `creds` folder as `credentials.ionapi` (production) or
 `credentials_trn.ionapi` (training), like any other type. If the file's tenant shows it

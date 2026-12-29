@@ -101,11 +101,11 @@ echo
 # --- 4. Test the Compass connection -------------------------------------------
 bold "[4/5] Testing the Compass connection ..."
 echo "If your browser opens, sign in with your Infor credentials to continue."
-if "$DEST/.venv/bin/python" "$DEST/server.py" "${SELFTEST[@]}" 2>&1 | grep -q '"response": "pong"'; then
+if "$DEST/.venv/bin/python" "$DEST/server.py" "${SELFTEST[@]}"; then
   ok "Connected to Compass successfully (pong)"
 else
   err "Could not reach Compass / authentication failed."
-  echo "    Run this for details:"
+  echo "    See the message above. To try again, run:"
   echo "      $DEST/.venv/bin/python $DEST/server.py ${SELFTEST[*]}"
   echo "    The credentials may have expired — get a fresh .ionapi from the Infor portal."
   read -r -p "Press Return to close."

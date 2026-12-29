@@ -9,6 +9,12 @@ All notable changes to Compass MCP are documented in this file.
   user signs in to Infor in their browser instead of using a service account. The file names
   stay `credentials.ionapi` and `credentials_trn.ionapi`; the sign-in type is read from the
   file. Tokens are kept in memory only. New file: `web_signin.py`.
+- **Requests no longer wait for each other** — tools run in worker threads, so a slow query or
+  an unfinished sign-in in one environment doesn't hold up the other. Exports still run one at
+  a time, since two could write to the same file.
+- **Self-test exit code** — `--selftest` ends with an error code unless Compass answers `pong`.
+  The installers rely on it and now show the self-test's messages, including the sign-in
+  address to use when the browser doesn't open.
 - **Training-only installs** — the installers now accept `credentials_trn.ionapi` on its own.
 - **`creds` folder** — the recommended place for `.ionapi` files. The server looks there first,
   then next to `server.py` as before, so existing installs don't need to change. Git ignores

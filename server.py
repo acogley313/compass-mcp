@@ -33,12 +33,16 @@ query app in app/.
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
+import anyio
+import anyio.to_thread
 from mcp.server.fastmcp import FastMCP
 
 from compass_client import CompassClient, get_client, get_client_for_env
@@ -109,7 +113,32 @@ def _records_to_rows(records: list[Any]) -> tuple[list[Any], list[str]]:
 # MCP server wiring
 # --------------------------------------------------------------------------- #
 
-mcp = FastMCP("compass")
+# Exports take turns: two running at once could write to the same file name.
+_export_lock = threading.Lock()
+
+
+class _ThreadedMCP(FastMCP):
+    """Runs each tool in a worker thread.
+
+    FastMCP calls plain functions on its event loop, so one that waits (for a
+    sign-in, or a slow query) would hold up every other request.
+    """
+
+    def add_tool(self, fn, *args, **kwargs):
+        @functools.wraps(fn)
+        async def in_thread(**params):
+            return await anyio.to_thread.run_sync(call, params)
+
+        def call(params):
+            if fn.__name__.startswith("export_"):
+                with _export_lock:
+                    return fn(**params)
+            return fn(**params)
+
+        super().add_tool(in_thread, *args, **kwargs)
+
+
+mcp = _ThreadedMCP("compass")
 
 _compass_prod: CompassClient | None = None
 _compass_trn: CompassClient | None = None
@@ -591,7 +620,10 @@ if __name__ == "__main__":
         test_trn = "--trn" in sys.argv
         label = "TRN" if test_trn else "Production"
         print(f"Loading {label} credentials...", file=sys.stderr)
-        c = _get_client_trn() if test_trn else _get_client_prod()
+        try:
+            c = _get_client_trn() if test_trn else _get_client_prod()
+        except Exception as e:
+            sys.exit(f"ERROR: {e}")
         print(f"Credentials:  {c.cfg.path}", file=sys.stderr)
         print(f"Token URL:    {c.cfg.token_url}", file=sys.stderr)
         print(f"Grant type:   {c.cfg.grant_type}", file=sys.stderr)
@@ -602,9 +634,16 @@ if __name__ == "__main__":
         print(f"Compass base: {c.cfg.compass_base}", file=sys.stderr)
         if isinstance(c.tokens, BrowserTokenManager):
             c.tokens.sign_in_wait = SIGN_IN_TIMEOUT + 5
-            print("Waiting for you to sign in to Infor in your browser...", file=sys.stderr)
+            c.tokens.on_sign_in = lambda url: print(
+                "Waiting for you to sign in to Infor in your browser. If it didn't open, "
+                f"go to {url} on this computer.", file=sys.stderr)
         print(f"Pinging {label} Compass...", file=sys.stderr)
-        print(json.dumps(c.ping(), indent=2), file=sys.stderr)
-        sys.exit(0)
+        try:
+            result = c.ping()
+        except Exception as e:
+            sys.exit(f"ERROR: {e}")
+        print(json.dumps(result, indent=2), file=sys.stderr)
+        # The installers go by this exit code.
+        sys.exit(0 if result["response"] == "pong" else 1)
 
     mcp.run()
