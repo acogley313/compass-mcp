@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import threading
 import time
 from pathlib import Path
@@ -252,6 +253,11 @@ class IonApiConfig:
                     f"{'training' if wrong == '_PRD' else 'production'} credentials"
                 )
             self.redirect_uri = raw["ru"]
+            # Separate settings, so each environment can have its own browser.
+            self.browser_env = (
+                "COMPASS_BROWSER_TRN" if base_url_env.endswith("_TRN") else "COMPASS_BROWSER"
+            )
+            self.browser = os.environ.get(self.browser_env, "")
             self.authorize_url = f"{pu}/{raw['oa'].lstrip('/')}"
 
         self.compass_base = os.environ.get(
@@ -469,7 +475,10 @@ class BrowserTokenManager(TokenManager):
                 self.cfg.authorize_url or "", self.cfg.client_id,
                 self.cfg.redirect_uri or "", self.cfg.scopes, exchange,
             )
-            opened = attempt.start()
+            opened = attempt.start(self.cfg.browser)
+            if attempt.browser_problem:
+                print(f"{self.cfg.browser_env}: {attempt.browser_problem}; "
+                      "using the default browser.", file=sys.stderr)
             self._attempt = attempt
         attempt = self._attempt
         if not opened or not attempt.wait(self.sign_in_wait):
@@ -479,6 +488,8 @@ class BrowserTokenManager(TokenManager):
                    else "The browser could not be opened automatically")
                 + f"; if you don't see it, open {attempt.local_url} on this computer. Sign in "
                 f"with your Infor credentials, then run this request again."
+                + (f" (The default browser was used because of {self.cfg.browser_env}: "
+                   f"{attempt.browser_problem}.)" if attempt.browser_problem else "")
             )
         self._attempt = None
         if attempt.error or not self._token:

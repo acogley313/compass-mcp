@@ -449,6 +449,21 @@ again. The sign-in is kept in memory only, so it's needed again after Claude Des
 restarts, or when the refresh token expires (or the access token, if the app doesn't issue
 refresh tokens). Test it with `python server.py --selftest` (add `--trn` for training).
 
+**Choosing the browser.** Sign-in opens in your default browser. If you use both production
+and training, Infor may make you log out of one before signing in to the other in the same
+browser. To keep them apart, set `COMPASS_BROWSER` (production) or `COMPASS_BROWSER_TRN`
+(training) in the `env` block of the Claude Desktop config, for example:
+
+```json
+"env": { "COMPASS_BROWSER_TRN": "brave" }
+```
+
+Use `chrome`, `brave`, `ecosia`, `edge`, `firefox` or `safari`, and add `private` for a
+private or incognito window, as in `"chrome private"`. Private windows aren't available for
+Safari, or for Firefox on macOS. All private windows of one browser share a login, so don't use
+the same browser's private window for both environments. If the chosen browser can't be opened,
+the default one is used.
+
 **If the Redirect URL isn't a `http://localhost` address**, Infor can't hand the sign-in
 back automatically. The browser page then asks the user to copy the address they land on
 and paste it in. This works, but the site at that address sees the one-time code, so

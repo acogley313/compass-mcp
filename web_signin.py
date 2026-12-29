@@ -18,6 +18,7 @@ import hashlib
 import html
 import os
 import secrets
+import shutil
 import socketserver
 import subprocess
 import sys
@@ -56,6 +57,76 @@ def open_browser(url: str) -> bool:
         return False
 
 
+PRIVATE_WORDS = ("private", "incognito", "inprivate")
+
+# name -> macOS app, Windows folder and .exe, Linux commands, private-window flag
+BROWSERS = {
+    "chrome": ("Google Chrome", r"Google\Chrome\Application\chrome.exe",
+               ("google-chrome", "google-chrome-stable"), "--incognito"),
+    "brave": ("Brave Browser", r"BraveSoftware\Brave-Browser\Application\brave.exe",
+              ("brave-browser", "brave"), "--incognito"),
+    "ecosia": ("Ecosia Browser", r"EcosiaBrowser\Application\ecosiabrowser.exe",
+               (), "--incognito"),
+    "edge": ("Microsoft Edge", r"Microsoft\Edge\Application\msedge.exe",
+             ("microsoft-edge", "microsoft-edge-stable"), "--inprivate"),
+    "firefox": ("Firefox", r"Mozilla Firefox\firefox.exe", ("firefox",), "-private-window"),
+    "safari": ("Safari", None, (), None),
+}
+
+
+def open_chosen_browser(url: str, choice: str) -> str | None:
+    """Open *url* in the browser named by *choice*, such as "brave" or "chrome private".
+
+    Returns None if it opened, or the reason it couldn't.
+    """
+    words = choice.lower().split()
+    private = any(w in PRIVATE_WORDS for w in words)
+    # Accept full names too: "Google Chrome", "Brave Browser", "Microsoft Edge".
+    names = [w for w in words if w not in (*PRIVATE_WORDS, "google", "microsoft", "browser")]
+    if len(names) != 1 or names[0] not in BROWSERS:
+        return f"{choice!r} is not a browser this can open (use one of: {', '.join(BROWSERS)})"
+    name = names[0]
+    mac_app, windows_exe, linux_commands, private_flag = BROWSERS[name]
+    # A running Firefox on macOS ignores the flag and just comes to the front.
+    if private and (private_flag is None or (name == "firefox" and sys.platform == "darwin")):
+        return f"{name} can't be opened in a private window from here"
+    args = [private_flag, url] if private else [url]
+    try:
+        if sys.platform == "darwin":
+            # Without -n, an app that is already running ignores --args.
+            command = ["open", "-na", mac_app, "--args", *args] if private else [
+                "open", "-a", mac_app, url]
+            opened = subprocess.run(
+                command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, timeout=10,
+            ).returncode == 0
+        elif sys.platform == "win32":
+            opened = bool(windows_exe) and _start_windows_browser(windows_exe, args)
+        else:
+            path = next(filter(None, map(shutil.which, linux_commands)), None)
+            if path:
+                subprocess.Popen(
+                    [path, *args], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL, start_new_session=True)
+            opened = bool(path)
+    except Exception as e:
+        return f"{name} could not be opened ({e})"
+    return None if opened else f"{name} was not found on this computer"
+
+
+def _start_windows_browser(exe: str, args: list[str]) -> bool:
+    folders = (os.environ.get(v) for v in ("LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"))
+    paths = [os.path.join(f, exe) for f in folders if f]
+    # The bare name last: Windows looks it up among registered apps.
+    for path in [p for p in paths if os.path.isfile(p)] + [exe.rsplit("\\", 1)[-1]]:
+        try:
+            os.startfile(path, "open", " ".join(args))  # type: ignore[attr-defined]
+            return True
+        except OSError:
+            continue
+    return False
+
+
 class _Server(socketserver.ThreadingTCPServer):
     # Plain TCPServer rather than HTTPServer: the latter does a reverse DNS
     # lookup on startup, which can hang for seconds on macOS.
@@ -85,6 +156,7 @@ class BrowserSignIn:
         self._done = threading.Event()
         self._closed = threading.Event()
         self.error: str | None = None
+        self.browser_problem: str | None = None
 
         digest = hashlib.sha256(self._verifier.encode()).digest()
         params = {
@@ -113,12 +185,20 @@ class BrowserSignIn:
         self.port = self._server.server_address[1]
         self.local_url = f"http://localhost:{self.port}/"
 
-    def start(self) -> bool:
-        """Start listening and open the browser. Returns False if it didn't open."""
+    def start(self, browser: str = "") -> bool:
+        """Start listening and open the browser. Returns False if it didn't open.
+
+        *browser* is the user's choice (see open_chosen_browser). If it can't be
+        used, the default browser opens instead and ``browser_problem`` says why.
+        """
         threading.Thread(
             target=self._server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True
         ).start()
         threading.Thread(target=self._close_when_finished, daemon=True).start()
+        if browser.strip():
+            self.browser_problem = open_chosen_browser(self.local_url, browser)
+            if self.browser_problem is None:
+                return True
         return open_browser(self.local_url)
 
     def wait(self, seconds: float) -> bool:

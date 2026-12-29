@@ -31,7 +31,8 @@ BASE = {
 
 @pytest.fixture(autouse=True)
 def clean(monkeypatch, tmp_path):
-    for var in ("IONAPI_FILE", "IONAPI_FILE_TRN", "COMPASS_OAUTH_SCOPE", "COMPASS_OAUTH_SCOPE_TRN"):
+    for var in ("IONAPI_FILE", "IONAPI_FILE_TRN", "COMPASS_OAUTH_SCOPE", "COMPASS_OAUTH_SCOPE_TRN",
+                "COMPASS_BROWSER", "COMPASS_BROWSER_TRN"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(cc.Path, "home", lambda: tmp_path / "home")
     monkeypatch.setattr(cc, "_browser_tokens", {})
