@@ -14,3 +14,7 @@
 # Dev-only files: keep them out of the release zip (build-release uses git archive).
 tests/ export-ignore
 requirements-dev.txt export-ignore
+
+# Safety net: never put credentials in a release zip, even if one gets committed.
+*.ionapi* export-ignore
+.env export-ignore
