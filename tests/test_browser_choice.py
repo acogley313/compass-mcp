@@ -1,6 +1,7 @@
-"""Tests for COMPASS_BROWSER / COMPASS_BROWSER_TRN. No browser is started."""
+"""Tests for COMPASS_BROWSER / COMPASS_BROWSER_TRN. No real browser is started."""
 from __future__ import annotations
 
+import ntpath
 import subprocess
 import sys
 from pathlib import Path
@@ -58,21 +59,87 @@ def test_missing_browser_is_reported(mac):
     assert "not found" in w.open_chosen_browser(URL, "brave")
 
 
-def test_windows_uses_the_installed_path_then_the_registered_name(monkeypatch):
-    started = []
+@pytest.fixture
+def windows(monkeypatch):
+    """Pretend to be Windows. Fill in .files and .registry; .started has the launches."""
+    pc = SimpleNamespace(files=set(), registry={}, started=[])
 
-    def startfile(path, operation, arguments):
-        started.append((path, arguments))
-        if path == "brave.exe":
-            raise FileNotFoundError(path)
+    def query_value(root, key):
+        try:
+            return pc.registry[root, key.rsplit("\\", 1)[-1]]
+        except KeyError:
+            raise FileNotFoundError(key) from None
+    monkeypatch.setitem(sys.modules, "winreg", SimpleNamespace(
+        HKEY_CURRENT_USER="user", HKEY_LOCAL_MACHINE="machine", QueryValue=query_value))
     monkeypatch.setattr(w.sys, "platform", "win32")
-    monkeypatch.setattr(w.os, "startfile", startfile, raising=False)
-    monkeypatch.setenv("ProgramFiles", "PF")
-    monkeypatch.setattr(w.os.path, "isfile", lambda p: p.startswith("PF") and "chrome" in p)
+    monkeypatch.setattr(w.os, "path", ntpath)
+    monkeypatch.setattr(ntpath, "isfile", lambda p: p in pc.files)
+    monkeypatch.setattr(w.os, "startfile", lambda path, operation, arguments:
+                        pc.started.append((path, arguments)), raising=False)
+    for v in ("LOCALAPPDATA", "ProgramFiles(x86)"):
+        monkeypatch.delenv(v, raising=False)
+    monkeypatch.setenv("ProgramFiles", r"C:\Program Files")
+    return pc
+
+
+def test_windows_uses_the_usual_folder(windows):
+    path = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+    windows.files.add(path)
     assert w.open_chosen_browser(URL, "chrome private") is None
-    assert started[-1][0].endswith("chrome.exe") and started[-1][0].startswith("PF")
-    assert started[-1][1] == f"--incognito {URL}"
+    assert windows.started == [(path, f"--incognito {URL}")]
+
+
+@pytest.mark.parametrize("root", ["user", "machine"])
+def test_windows_uses_the_registered_path(windows, root):
+    windows.files.add(r"D:\Apps\brave.exe")
+    windows.registry[root, "brave.exe"] = r'"D:\Apps\brave.exe"'
+    assert w.open_chosen_browser(URL, "brave") is None
+    assert windows.started == [(r"D:\Apps\brave.exe", URL)]
+
+
+def test_windows_never_runs_a_bare_name(windows):
+    windows.files.add("brave.exe")  # in the current folder
     assert "not found" in w.open_chosen_browser(URL, "brave")
+    windows.registry["user", "brave.exe"] = "brave.exe"
+    assert "not found" in w.open_chosen_browser(URL, "brave")
+    assert windows.started == []
+
+
+@pytest.fixture
+def linux(monkeypatch, tmp_path):
+    """Pretend to be Linux with no browsers; returns a function that adds one."""
+    monkeypatch.setattr(w.sys, "platform", "linux")
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+    monkeypatch.setattr(w, "LINUX_LAUNCHER_DIRS", (str(tmp_path / "exports"),))
+    monkeypatch.setattr(w, "STARTUP_CHECK", 0.5)
+
+    def add(folder, name, script):
+        path = tmp_path / folder / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(f"#!/bin/sh\n{script}\n")
+        path.chmod(0o755)
+    return add
+
+
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="runs shell scripts")
+
+
+@posix_only
+@pytest.mark.parametrize("script, problem", [
+    ("exit 0", None), ("exec /bin/sleep 1", None), ("exit 1", "exit code 1")])
+def test_linux_browser_that_fails_to_start_is_reported(linux, script, problem):
+    linux("bin", "firefox", script)
+    result = w.open_chosen_browser(URL, "firefox")
+    assert result is None if problem is None else problem in result
+
+
+@posix_only
+@pytest.mark.parametrize("folder, name", [
+    ("bin", "ecosia"), ("exports", "ecosia"), ("exports", "org.ecosia.Browser")])
+def test_linux_finds_ecosia_from_snap_or_flatpak(linux, folder, name):
+    assert "not found" in w.open_chosen_browser(URL, "ecosia")
+    linux(folder, name, "exit 0")
+    assert w.open_chosen_browser(URL, "ecosia") is None
 
 
 def test_each_environment_has_its_own_setting(monkeypatch):

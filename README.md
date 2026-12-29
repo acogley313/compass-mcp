@@ -464,7 +464,8 @@ browser. To keep them apart, set `COMPASS_BROWSER` (production) or `COMPASS_BROW
 Use `chrome`, `brave`, `ecosia`, `edge`, `firefox` or `safari`, and add `private` for a
 private or incognito window, as in `"chrome private"`. Private windows aren't available for
 Safari, or for Firefox on macOS. All private windows of one browser share a login, so don't use
-the same browser's private window for both environments. If the chosen browser can't be opened,
+the same browser's private window for both environments. On Linux, Ecosia is found whether it was
+installed from Snap or Flathub. If the chosen browser can't be opened,
 the default one is used.
 
 **If the Redirect URL isn't a `http://localhost` address**, Infor can't hand the sign-in

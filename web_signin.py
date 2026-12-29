@@ -57,6 +57,12 @@ def open_browser(url: str) -> bool:
         return False
 
 
+# Where Snap and Flatpak put launchers; often missing from a desktop app's PATH.
+LINUX_LAUNCHER_DIRS = (
+    "/snap/bin", "/var/lib/flatpak/exports/bin", "~/.local/share/flatpak/exports/bin")
+# How long a Linux browser gets to fail (no display, say) before it counts as open.
+STARTUP_CHECK = 2.0
+
 PRIVATE_WORDS = ("private", "incognito", "inprivate")
 
 # name -> macOS app, Windows folder and .exe, Linux commands, private-window flag
@@ -66,7 +72,7 @@ BROWSERS = {
     "brave": ("Brave Browser", r"BraveSoftware\Brave-Browser\Application\brave.exe",
               ("brave-browser", "brave"), "--incognito"),
     "ecosia": ("Ecosia Browser", r"EcosiaBrowser\Application\ecosiabrowser.exe",
-               (), "--incognito"),
+               ("ecosia", "org.ecosia.Browser"), "--incognito"),  # Snap, Flatpak
     "edge": ("Microsoft Edge", r"Microsoft\Edge\Application\msedge.exe",
              ("microsoft-edge", "microsoft-edge-stable"), "--inprivate"),
     "firefox": ("Firefox", r"Mozilla Firefox\firefox.exe", ("firefox",), "-private-window"),
@@ -103,22 +109,55 @@ def open_chosen_browser(url: str, choice: str) -> str | None:
         elif sys.platform == "win32":
             opened = bool(windows_exe) and _start_windows_browser(windows_exe, args)
         else:
-            path = next(filter(None, map(shutil.which, linux_commands)), None)
+            path = _find_linux_browser(linux_commands)
+            opened = bool(path)
             if path:
-                subprocess.Popen(
+                process = subprocess.Popen(
                     [path, *args], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL, start_new_session=True)
-            opened = bool(path)
+                try:
+                    code = process.wait(STARTUP_CHECK)
+                except subprocess.TimeoutExpired:
+                    code = 0  # still running
+                if code:  # 0 is normal: it handed the page to a running browser
+                    return f"{name} closed as soon as it started (exit code {code})"
     except Exception as e:
         return f"{name} could not be opened ({e})"
     return None if opened else f"{name} was not found on this computer"
 
 
+def _find_linux_browser(commands: tuple[str, ...]) -> str | None:
+    extra = os.pathsep.join(map(os.path.expanduser, LINUX_LAUNCHER_DIRS))
+    for command in commands:
+        path = shutil.which(command) or shutil.which(command, path=extra)
+        if path:
+            return path
+    return None
+
+
+def _registered_windows_paths(exe_name: str) -> list[str]:
+    """Where installers registered *exe_name* (the registry's App Paths)."""
+    import winreg
+
+    paths = []
+    for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            value = winreg.QueryValue(
+                root, rf"Software\Microsoft\Windows\CurrentVersion\App Paths\{exe_name}")
+        except OSError:
+            continue
+        paths.append(os.path.expandvars(value.strip().strip('"')))
+    return paths
+
+
 def _start_windows_browser(exe: str, args: list[str]) -> bool:
     folders = (os.environ.get(v) for v in ("LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"))
     paths = [os.path.join(f, exe) for f in folders if f]
-    # The bare name last: Windows looks it up among registered apps.
-    for path in [p for p in paths if os.path.isfile(p)] + [exe.rsplit("\\", 1)[-1]]:
+    paths += _registered_windows_paths(exe.rsplit("\\", 1)[-1])
+    for path in paths:
+        # Only full paths: Windows looks for a bare name in the current folder first.
+        if not (os.path.isabs(path) and os.path.isfile(path)):
+            continue
         try:
             os.startfile(path, "open", " ".join(args))  # type: ignore[attr-defined]
             return True
