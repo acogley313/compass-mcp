@@ -59,12 +59,27 @@ else
 fi
 cd "$DEST" || { err "Could not enter $DEST"; read -r -p "Press Return to close."; exit 1; }
 
-if [ ! -f "$DEST/credentials.ionapi" ]; then
-  err "credentials.ionapi is missing."
-  echo "    Get a service-account .ionapi file from your Infor ION API portal"
-  echo "    (Infor OS Portal -> API Gateway -> Authorized Apps), rename it to"
-  echo "    \"credentials.ionapi\", and place it in $SOURCE_DIR"
-  echo "    (next to install.command) before running this installer."
+# Test production unless only a training file was supplied.
+# Same search order as find_ionapi_file() in compass_client.py.
+SELFTEST=(--selftest)
+CRED=""
+for f in {creds/,}credentials.ionapi; do
+  [ -z "$CRED" ] && [ -f "$DEST/$f" ] && CRED="$f"
+done
+if [ -z "$CRED" ]; then
+  SELFTEST+=(--trn)
+  for f in {creds/,}credentials{_,-}trn.ionapi; do
+    [ -z "$CRED" ] && [ -f "$DEST/$f" ] && CRED="$f"
+  done
+fi
+if [ -z "$CRED" ]; then
+  err "No .ionapi credentials file found."
+  echo "    Put your file in $SOURCE_DIR/creds"
+  echo "    before running this installer, named:"
+  echo "      credentials.ionapi      - for production"
+  echo "      credentials_trn.ionapi  - for training"
+  echo "    Files come from your Infor ION API portal"
+  echo "    (Infor OS Portal -> API Gateway -> Authorized Apps)."
   read -r -p "Press Return to close."
   exit 1
 fi
@@ -85,12 +100,13 @@ echo
 
 # --- 4. Test the Compass connection -------------------------------------------
 bold "[4/5] Testing the Compass connection ..."
-if "$DEST/.venv/bin/python" "$DEST/server.py" --selftest 2>&1 | grep -q '"response": "pong"'; then
+echo "If your browser opens, sign in with your Infor credentials to continue."
+if "$DEST/.venv/bin/python" "$DEST/server.py" "${SELFTEST[@]}"; then
   ok "Connected to Compass successfully (pong)"
 else
   err "Could not reach Compass / authentication failed."
-  echo "    Run this for details:"
-  echo "      $DEST/.venv/bin/python $DEST/server.py --selftest"
+  echo "    See the message above. To try again, run:"
+  echo "      $DEST/.venv/bin/python $DEST/server.py ${SELFTEST[*]}"
   echo "    The credentials may have expired — get a fresh .ionapi from the Infor portal."
   read -r -p "Press Return to close."
   exit 1

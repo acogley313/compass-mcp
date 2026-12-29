@@ -5,8 +5,9 @@ Compass API client
 Shared connection layer for talking to Infor Compass (Data Fabric). Used by
 both the MCP server (server.py) and the desktop query app (app/).
 
-Handles ION API OAuth2 auth (password or client_credentials grant, optional scopes), submitting SQL jobs, polling for completion, and
-paginating through results.
+Handles ION API OAuth2 auth (browser sign-in, password or client_credentials grant,
+optional scopes), submitting SQL jobs, polling for completion, and paginating
+through results.
 """
 
 from __future__ import annotations
@@ -16,9 +17,11 @@ import os
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import httpx
+
+from web_signin import BrowserSignIn
 
 # --------------------------------------------------------------------------- #
 # Configuration
@@ -39,6 +42,28 @@ PAGE_TOO_LARGE_CODE = "760"
 CSD_FETCHWHERE_PATH = "serviceinterface/proxy/FetchWhere"
 DEFAULT_CSD_BATCH_SIZE = int(os.environ.get("CSD_BATCH_SIZE", "500"))
 
+# How long a tool call waits for the user to finish signing in before returning
+# a "finish in your browser, then retry" message. The sign-in page itself stays
+# open longer. Kept under a minute because MCP clients time out slow calls.
+SIGN_IN_WAIT = float(os.environ.get("COMPASS_SIGN_IN_WAIT", "45"))
+
+# Recommended folder for .ionapi files, inside the compass-mcp folder.
+CREDS_DIR = "creds"
+
+# The hyphenated training name is an easy slip, so accept it too.
+ALSO_ACCEPTED = {"credentials_trn.ionapi": ("credentials-trn.ionapi",)}
+
+
+def _is_training_file(path: Path) -> bool:
+    """True if the file's name or its tenant ID says it is for training."""
+    if "trn" in path.stem.lower():
+        return True
+    try:
+        tenant = json.loads(path.read_text(encoding="utf-8"))["ti"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return False  # unreadable: let loading it report what's wrong
+    return str(tenant).upper().endswith("_TRN")
+
 
 def find_ionapi_file(
     start: Path | None = None,
@@ -48,46 +73,64 @@ def find_ionapi_file(
     """Locate an .ionapi credentials file.
 
     Priority:
-      1. The env var named by *env_var* (absolute or relative path, ~ expansion supported)
-      2. A file named *default_name* next to this module
-      3. (only for default env) the first *.ionapi file next to this module
-      4. ~/compass-mcp/credentials.ionapi — the standard install location used
+      1. The env var named by *env_var*: a path (~ expansion supported), or just a
+         file name, which is also looked up in creds/ and next to this module
+      2. A file named *default_name* in the creds/ folder next to this module
+      3. The same name next to this module
+      4. (only for default env) the first other *.ionapi file next to this module
+         that isn't for training
+      5. The same name in ~/compass-mcp/creds, then ~/compass-mcp — the standard install location used
          by install.command/install.bat, so standalone tools (like the Query
          App shared on its own) can find credentials from an existing
          compass-mcp install without needing their own copy.
     """
+    here = (start or Path(__file__).resolve().parent)
     env_path = os.environ.get(env_var)
     if env_path:
         p = Path(env_path).expanduser()
-        if not p.is_file():
-            raise FileNotFoundError(f"{env_var} points to a missing file: {p}")
-        return p
+        # Joining an absolute path gives that path back, so this only adds places
+        # to look for relative ones.
+        for candidate in (p, here / CREDS_DIR / p, here / p):
+            if candidate.is_file():
+                return candidate
+        raise FileNotFoundError(
+            f"{env_var} points to a missing file: {p}"
+            + ("" if p.is_absolute() else f" (also looked in {here / CREDS_DIR} and {here})")
+        )
 
-    here = (start or Path(__file__).resolve().parent)
-    default = here / default_name
-    if default.is_file():
-        return default
+    names = (default_name, *ALSO_ACCEPTED.get(default_name, ()))
+
+    def named_file(folder: Path) -> Path | None:
+        paths = (d / name for d in (folder / CREDS_DIR, folder) for name in names)
+        return next((p for p in paths if p.is_file()), None)
+
+    found = named_file(here)
+    if found:
+        return found
 
     # Fallback glob only for the production (default) case so TRN doesn't
     # accidentally pick up the wrong file.
     if default_name == "credentials.ionapi":
-        candidates = sorted(here.glob("*.ionapi"))
+        candidates = sorted(p for p in here.glob("*.ionapi") if not _is_training_file(p))
         if candidates:
             return candidates[0]
 
-    mcp_install = Path.home() / "compass-mcp" / default_name
-    if mcp_install.is_file():
-        return mcp_install
+    mcp_install = Path.home() / "compass-mcp"
+    found = named_file(mcp_install)
+    if found:
+        return found
 
     raise FileNotFoundError(
-        f"No .ionapi file found. Set {env_var}, place {default_name} "
-        f"next to {here}, or install compass-mcp first (this tool also looks "
-        f"for ~/{mcp_install.parent.name}/{default_name})."
+        f"No .ionapi file found. Place {default_name} in "
+        f"{here / CREDS_DIR}, set {env_var}, or install compass-mcp first (this tool also looks "
+        f"in ~/{mcp_install.name})."
     )
 
 
 GRANT_PASSWORD = "password"
 GRANT_CLIENT_CREDENTIALS = "client_credentials"
+# Browser sign-in. Infor writes no "gt" in these.
+GRANT_AUTHORIZATION_CODE = "authorization_code"
 SUPPORTED_GRANTS = (GRANT_PASSWORD, GRANT_CLIENT_CREDENTIALS)
 
 PASSWORD_GRANT_NOTICE = (
@@ -128,7 +171,8 @@ def resolve_grant(raw: dict[str, Any]) -> str:
     """Decide which OAuth2 grant an .ionapi file is meant for.
 
     ``gt`` wins when present. Older password-grant files have no ``gt`` and are
-    recognised by their service-account keys (``saak``/``sask``).
+    recognised by their service-account keys (``saak``/``sask``), and browser
+    sign-in files by their redirect URL (``ru``) and authorization endpoint (``oa``).
     """
     gt = raw.get("gt")
     if gt:
@@ -140,9 +184,12 @@ def resolve_grant(raw: dict[str, Any]) -> str:
         return grant
     if raw.get("saak") and raw.get("sask"):
         return GRANT_PASSWORD
+    if raw.get("ru") and raw.get("oa"):
+        return GRANT_AUTHORIZATION_CODE
     raise ValueError(
-        "cannot tell which OAuth2 grant to use: no 'gt' key and no 'saak'/'sask' "
-        "service-account keys (expected gt=client_credentials or a password-grant file)"
+        "cannot tell which OAuth2 grant to use: no 'gt' key, no 'saak'/'sask' "
+        "service-account keys and no 'ru' redirect URL (expected gt=client_credentials, "
+        "a password-grant file or a browser sign-in file)"
     )
 
 
@@ -156,6 +203,7 @@ class IonApiConfig:
         csd_base_url_env: str = "CSD_BASE_URL",
         scope_env: str | None = None,
     ):
+        self.path: Path | None = None  # the file this came from, if any
         self.tenant = raw["ti"]
         self.client_id = raw["ci"]
         self.client_secret = raw["cs"]
@@ -192,6 +240,20 @@ class IonApiConfig:
         ot = raw["ot"].lstrip("/")
         self.token_url = f"{pu}/{ot}"
 
+        self.redirect_uri: str | None = None
+        self.authorize_url: str | None = None
+        if self.grant_type == GRANT_AUTHORIZATION_CODE:
+            # Every sign-in type uses the same file names, so catch a file saved
+            # under the wrong one. Older types are left alone: they never checked.
+            wrong = "_PRD" if base_url_env.endswith("_TRN") else "_TRN"
+            if str(self.tenant).upper().endswith(wrong):
+                raise ValueError(
+                    f"this file is for tenant {self.tenant}, but it is set up as the "
+                    f"{'training' if wrong == '_PRD' else 'production'} credentials"
+                )
+            self.redirect_uri = raw["ru"]
+            self.authorize_url = f"{pu}/{raw['oa'].lstrip('/')}"
+
         self.compass_base = os.environ.get(
             base_url_env,
             f"{ion_base}/{self.tenant}/DATAFABRIC/compass/v2",
@@ -219,12 +281,14 @@ class IonApiConfig:
         if missing:
             raise ValueError(f"{path} is missing required keys: {missing}")
         try:
-            return cls(
+            cfg = cls(
                 raw,
                 base_url_env=base_url_env,
                 csd_base_url_env=csd_base_url_env,
                 scope_env=scope_env,
             )
+            cfg.path = path
+            return cfg
         except ValueError as e:
             raise ValueError(f"{path}: {e}") from None
 
@@ -306,12 +370,18 @@ class TokenManager:
         )
 
     def _refresh(self, client: httpx.Client) -> str:
-        resp = client.post(
+        return self._store(self._post(client, self._request_data()))
+
+    def _post(self, client: httpx.Client, data: dict[str, str]) -> httpx.Response:
+        return client.post(
             self.cfg.token_url,
-            data=self._request_data(),
+            data=data,
             headers={"Content-Type": "application/x-www-form-urlencoded"},
             timeout=HTTP_TIMEOUT,
         )
+
+    def _store(self, resp: httpx.Response) -> str:
+        """Keep the tokens from a token response and return the access token."""
         if resp.status_code != 200:
             raise self._token_error(resp)
         payload = resp.json()
@@ -342,6 +412,116 @@ class TokenManager:
             if narrowed:
                 info["warning"] = f"requested scope(s) not granted: {' '.join(narrowed)}"
         return info
+
+
+class SignInRequired(RuntimeError):
+    """The user has to finish signing in in their browser before a retry can work."""
+
+
+class BrowserTokenManager(TokenManager):
+    """Tokens for browser sign-in: the user signs in with their own Infor account.
+
+    Tokens live in memory only, so each start of the server asks for a new
+    sign-in. While it runs, the refresh token (if the Authorized App issues
+    them) renews access without involving the user.
+    """
+
+    def __init__(self, cfg: IonApiConfig):
+        super().__init__(cfg)
+        self.sign_in_wait = SIGN_IN_WAIT
+        self._refresh_token: str | None = None
+        # Called with the sign-in page's address when a sign-in starts, for
+        # callers that can show it to the user while the request waits.
+        self.on_sign_in: Callable[[str], None] | None = None
+        self._attempt: BrowserSignIn | None = None
+
+    def _client_data(self, **extra: str) -> dict[str, str]:
+        return {"client_id": self.cfg.client_id, "client_secret": self.cfg.client_secret, **extra}
+
+    def _store(self, resp: httpx.Response) -> str:
+        token = super()._store(resp)
+        # Infor rotates refresh tokens by default; keep the old one if it didn't.
+        self._refresh_token = resp.json().get("refresh_token") or self._refresh_token
+        return token
+
+    def get_token(self, client: httpx.Client) -> str:
+        with self._lock:
+            # A finished attempt has already stored its token or reported its
+            # error. Drop it before looking at the token, so one finishing right
+            # now isn't mistaken for a sign-in that is no longer valid.
+            if self._attempt and self._attempt.finished:
+                self._attempt.wait(0)  # let it release its port first
+                self._attempt = None
+            if self._token and time.time() < self._expires_at - 60:
+                return self._token
+            if self._refresh_token:
+                token = self._renew(client)
+                if token:
+                    return token
+            opened = True
+            if self._attempt is None:
+                self._attempt, opened = self._start_sign_in(client)
+            attempt = self._attempt
+        # Wait without the lock, so requests that arrive meanwhile wait for the
+        # same sign-in side by side instead of one after another.
+        return self._wait_for_sign_in(attempt, opened)
+
+    def _renew(self, client: httpx.Client) -> str | None:
+        """Use the refresh token. None if Infor no longer accepts it."""
+        resp = self._post(client, self._client_data(
+            grant_type="refresh_token", refresh_token=self._refresh_token or ""))
+        if resp.status_code == 200:
+            return self._store(resp)
+        if "invalid_grant" not in resp.text:
+            raise self._token_error(resp)  # outage or bad client: signing in won't help
+        self._refresh_token = None  # expired or revoked
+        return None
+
+    def _start_sign_in(self, client: httpx.Client) -> tuple[BrowserSignIn, bool]:
+        """Returns the new attempt and whether its page could be opened."""
+        def exchange(code: str, verifier: str) -> None:
+            self._store(self._post(client, self._client_data(
+                grant_type="authorization_code", code=code,
+                redirect_uri=self.cfg.redirect_uri or "", code_verifier=verifier)))
+
+        attempt = BrowserSignIn(
+            self.cfg.authorize_url or "", self.cfg.client_id,
+            self.cfg.redirect_uri or "", self.cfg.scopes, exchange,
+        )
+        opened = attempt.start()
+        if self.on_sign_in:
+            self.on_sign_in(attempt.local_url)
+        return attempt, opened
+
+    def _wait_for_sign_in(self, attempt: BrowserSignIn, opened: bool) -> str:
+        # If the page didn't open, don't keep Claude waiting: the user needs the
+        # address first. With on_sign_in they already have it.
+        if not (opened or self.on_sign_in) or not attempt.wait(self.sign_in_wait):
+            raise SignInRequired(
+                f"Infor sign-in needed for {self.cfg.tenant}. "
+                + ("A sign-in page is open in the browser" if opened
+                   else "The browser could not be opened automatically")
+                + f"; if you don't see it, open {attempt.local_url} on this computer. Sign in "
+                f"with your Infor credentials, then run this request again."
+            )
+        token = self._token
+        if attempt.error or not token:
+            raise RuntimeError(f"Infor sign-in failed: {attempt.error}")
+        return token
+
+
+_browser_tokens: dict[tuple[str, str, str], BrowserTokenManager] = {}
+_browser_tokens_lock = threading.Lock()
+
+
+def token_manager_for(cfg: IonApiConfig) -> TokenManager:
+    """TokenManager for *cfg*. Browser sign-ins are shared by every client in
+    this process, so queries and exports don't each ask the user to sign in."""
+    if cfg.grant_type != GRANT_AUTHORIZATION_CODE:
+        return TokenManager(cfg)
+    key = (cfg.token_url, cfg.client_id, " ".join(cfg.scopes))
+    with _browser_tokens_lock:
+        return _browser_tokens.setdefault(key, BrowserTokenManager(cfg))
 
 
 class PageTooLargeError(RuntimeError):
@@ -662,7 +842,7 @@ def rows_to_columns_and_values(rows: list[Any], status_columns: list[str] | None
 def get_client(config_dir: Path | None = None) -> CompassClient:
     """Build a fresh CompassClient from the .ionapi file (no caching)."""
     cfg = IonApiConfig.load(find_ionapi_file(config_dir))
-    return CompassClient(cfg, TokenManager(cfg))
+    return CompassClient(cfg, token_manager_for(cfg))
 
 
 def get_client_for_env(
@@ -694,4 +874,4 @@ def get_client_for_env(
         csd_base_url_env=csd_base_url_env,
         scope_env=scope_env,
     )
-    return CompassClient(cfg, TokenManager(cfg))
+    return CompassClient(cfg, token_manager_for(cfg))

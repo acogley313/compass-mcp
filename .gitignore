@@ -11,6 +11,11 @@ __pycache__/
 .idea/
 *.iml
 
+# creds/ is where users put their .ionapi files: track only its README
+creds/*
+!creds/README.md
+
 # Distribution
 dist/
 *.zip
+
