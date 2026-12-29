@@ -5,6 +5,15 @@ All notable changes to Compass MCP are documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Browser sign-in** — with an `.ionapi` file from a Web Application authorized app, each
+  user signs in to Infor in their browser instead of using a service account. The file names
+  stay `credentials.ionapi` and `credentials_trn.ionapi`; the sign-in type is read from the
+  file. Tokens are kept in memory only. New file: `web_signin.py`.
+- **Training-only installs** — the installers now accept `credentials_trn.ionapi` on its own.
+- **`creds` folder** — the recommended place for `.ionapi` files. The server looks there first,
+  then next to `server.py` as before, so existing installs don't need to change. Git ignores
+  everything in the folder except its README. `IONAPI_FILE` / `IONAPI_FILE_TRN` can now be just
+  the name of a file in it, and the self-test prints which file it used.
 - **OAuth2 client-credentials grant** — an `.ionapi` file with `"gt": "client_credentials"`
   now works without the `saak`/`sask` service-account keys, so credentials can be issued
   per app (e.g. to a vendor) instead of per service account. Existing password-grant files
@@ -40,6 +49,9 @@ All notable changes to Compass MCP are documented in this file.
   file the app no longer reads. The registration script now writes the entry to every
   location a Windows install might read (Claude-Data, the packaged LocalCache copy, and
   `%APPDATA%\Claude`), creating the file where needed, and lists each one it updated.
+- **Production tools could use a training file** — with no production file present, the server
+  fell back to any `.ionapi` file next to `server.py`, including `credentials_trn.ionapi`. It
+  now skips files whose name or tenant says training, and reports that no file was found.
 - **Settings not landing when Claude Desktop has more than one config file** (e.g. both the
   classic `%APPDATA%` copy and a Store-packaged copy) — the registration script now updates
   every Claude Desktop config that already exists instead of guessing which one the running

@@ -6,10 +6,11 @@ A thin MCP server that wraps the Infor Compass (Data Fabric) SQL API so Claude
 can run SQL queries against Infor directly from chat.
 
 Credentials are read from standard Infor `.ionapi` files (the native format you
-download from the ION API portal). Nothing is hardcoded. To move this to another
+download from the ION API portal), kept in creds/. Nothing is hardcoded. To move this to another
 machine, copy the whole folder — that's it.
 
-Two environments are supported: production and training (TRN).
+Two environments are supported: production and training (TRN). The type of
+sign-in (browser, client credentials or password) is read from each file.
 
 Tools exposed:
   Production (credentials.ionapi / IONAPI_FILE):
@@ -584,10 +585,14 @@ def export_csd_to_excel_trn(
 if __name__ == "__main__":
     # Quick CLI self-test:  python server.py --selftest [--trn]
     if "--selftest" in sys.argv:
+        from compass_client import BrowserTokenManager
+        from web_signin import SIGN_IN_TIMEOUT
+
         test_trn = "--trn" in sys.argv
         label = "TRN" if test_trn else "Production"
         print(f"Loading {label} credentials...", file=sys.stderr)
         c = _get_client_trn() if test_trn else _get_client_prod()
+        print(f"Credentials:  {c.cfg.path}", file=sys.stderr)
         print(f"Token URL:    {c.cfg.token_url}", file=sys.stderr)
         print(f"Grant type:   {c.cfg.grant_type}", file=sys.stderr)
         print(f"Scope:        {' '.join(c.cfg.scopes) or '(none sent)'}", file=sys.stderr)
@@ -595,6 +600,9 @@ if __name__ == "__main__":
             print("Note:         password grant in use; client_credentials is recommended "
                   "(see README: 'OAuth grant types and scopes').", file=sys.stderr)
         print(f"Compass base: {c.cfg.compass_base}", file=sys.stderr)
+        if isinstance(c.tokens, BrowserTokenManager):
+            c.tokens.sign_in_wait = SIGN_IN_TIMEOUT + 5
+            print("Waiting for you to sign in to Infor in your browser...", file=sys.stderr)
         print(f"Pinging {label} Compass...", file=sys.stderr)
         print(json.dumps(c.ping(), indent=2), file=sys.stderr)
         sys.exit(0)

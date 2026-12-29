@@ -23,42 +23,17 @@ if not exist "%DIST_DIR%" mkdir "%DIST_DIR%"
 
 echo Creating release: %RELEASE_NAME%
 
-REM Check PowerShell availability
-where powershell >nul 2>nul
-if %ERRORLEVEL% neq 0 (
-    echo ERROR: PowerShell not found. Please install PowerShell or use 7-Zip manually.
+REM git archive packages only committed files, so credentials (*.ionapi), .venv
+REM and other untracked files can never end up in the zip.
+where git >nul 2>nul
+if errorlevel 1 (
+    echo ERROR: git not found. Install Git for Windows and try again.
     exit /b 1
 )
 
-echo Creating zip archive (flat structure)...
-
-REM Use PowerShell to create flat zip with exclusions
-powershell -NoProfile -Command "^
-  $SourcePath = '%CD%'; ^
-  $ZipPath = '%CD%\%DIST_DIR%\%RELEASE_ZIP%'; ^
-  $Files = Get-ChildItem -Recurse -Path $SourcePath -File | ^
-    Where-Object { ^
-      -not ($_.FullName -like '*\.git*') -and ^
-      -not ($_.FullName -like '*\.venv*') -and ^
-      -not ($_.FullName -like '*\.ionapi') -and ^
-      -not ($_.FullName -like '*\.pyc') -and ^
-      -not ($_.FullName -like '*__pycache__*') -and ^
-      -not ($_.FullName -like '*\.idea*') -and ^
-      -not ($_.FullName -like '*\.iml') -and ^
-      -not ($_.FullName -like '*\.zip') -and ^
-      -not ($_.FullName -like '*dist\*') -and ^
-      -not ($_.FullName -like '*build\*') -and ^
-      -not ($_.FullName -like '*.claude\settings.local.json') -and ^
-      -not ($_.FullName -like '*\.DS_Store') -and ^
-      -not ($_.FullName -like '*\.egg-info*') ^
-    }; ^
-  Add-Type -AssemblyName 'System.IO.Compression.FileSystem'; ^
-  if (Test-Path $ZipPath) { Remove-Item $ZipPath }; ^
-  [IO.Compression.ZipFile]::CreateFromDirectory($SourcePath, $ZipPath, [IO.Compression.CompressionLevel]::Optimal, $false); ^
-  Write-Host 'Zip created successfully'
-"
-
-if %ERRORLEVEL% neq 0 (
+echo Creating zip archive ^(flat structure^)...
+git archive --format=zip --output="%DIST_DIR%\%RELEASE_ZIP%" HEAD
+if errorlevel 1 (
     echo ERROR: Failed to create zip file
     exit /b 1
 )

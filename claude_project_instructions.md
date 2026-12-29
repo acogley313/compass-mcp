@@ -43,6 +43,8 @@ Once they choose, remember their preference for the entire conversation session 
 
 ## Error Handling
 
+If a tool reports that **Infor sign-in is needed**, tell the user to finish signing in on the page open in their browser, and run the same request again once they say they're done. Never ask for their Infor password or for the address of the sign-in page in chat.
+
 If a query fails:
 1. Report the error message clearly
 2. Suggest checking the SQL syntax or the Compass data schema

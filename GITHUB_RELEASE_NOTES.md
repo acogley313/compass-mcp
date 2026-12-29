@@ -36,10 +36,33 @@ build-release.bat 2.0.0
 
 This creates `dist\compass-mcp-2.0.0.zip` (flat structure).
 
-**Note:** Requires 7-Zip or PowerShell. If using PowerShell:
-```powershell
-Compress-Archive -Path . -DestinationPath 'compass-mcp-2.0.0.zip' -Exclude '*.ionapi', '.venv', '.git', '__pycache__'
+Both scripts need git and package only **committed** files, so commit your changes first.
+
+### By hand (macOS, Linux or Windows)
+
+This is the command the scripts run. It skips credentials, `.venv` and anything else that isn't committed:
 ```
+git archive --format=zip --output=compass-mcp-2.0.0.zip HEAD
+```
+
+### Windows without git (PowerShell)
+
+Run this from the project folder. It zips only the files at the top level, minus credentials and local files:
+```powershell
+Get-ChildItem -Path .\* -File -Exclude '*.ionapi*', '.env', '*.zip', '*.iml', 'requirements-dev.txt' |
+  Compress-Archive -DestinationPath .\compass-mcp-2.0.0.zip -Force
+```
+
+Don't zip the whole folder with Explorer or `Compress-Archive -Path .`: that includes your credentials, and `Compress-Archive` has no `-Exclude` option.
+
+### Check the zip before publishing
+
+This must print nothing. If it lists a file, don't publish the zip.
+
+- **Windows:** `tar -tf dist\compass-mcp-2.0.0.zip | findstr /i ionapi`
+- **macOS/Linux:** `unzip -l dist/compass-mcp-2.0.0.zip | grep -i ionapi`
+
+(If you made the zip by hand, it's in the project folder rather than `dist`.)
 
 ## Publishing the Release
 
@@ -82,8 +105,8 @@ Add `--draft` to create a draft first, then publish from GitHub's web interface.
 - [ ] CHANGELOG.md updated with new version
 - [ ] Code committed and pushed to main
 - [ ] Tests pass (`--selftest` and `--selftest --trn`)
-- [ ] Release zip created with `build-release.sh`
-- [ ] Zip contains no `.ionapi` files
+- [ ] Release zip created with `build-release.sh` or `build-release.bat`
+- [ ] Zip contains no `.ionapi` files (see "Check the zip before publishing")
 - [ ] Release published on GitHub
 - [ ] Users notified
 
